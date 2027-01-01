@@ -23,6 +23,11 @@ button[aria-pressed=true]{background:var(--ink);color:var(--bg)}
 .rows{display:grid;grid-template-columns:minmax(0,4fr) minmax(0,7fr);margin-top:20px}
 .rows>*{border-top:1px solid var(--line);padding:14px 20px 14px 0}.rows p{margin:0}.rows>code{white-space:pre-wrap}
 
+/* bar rows */
+.row{display:grid;grid-template-columns:minmax(0,230px) minmax(0,1fr);gap:4px 20px;align-items:center;margin:14px 0}
+.bar{display:flex;align-items:center}.bar i{height:26px;flex:none}.bar span{padding-left:10px;white-space:nowrap}.row small{display:block;color:var(--mut);font-size:14px}
+@media(max-width:640px){.row{grid-template-columns:minmax(0,1fr)}}
+
 /* step-through */
 .tabs{display:flex;overflow-x:auto;gap:4px;border-bottom:2px solid var(--ink);margin-top:14px;padding:3px 3px 0}
 .tabs button{border:0;border-radius:6px 6px 0 0;white-space:nowrap;flex:none}

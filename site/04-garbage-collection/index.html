@@ -1,0 +1,183 @@
+<!DOCTYPE html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Garbage collection replay</title>
+<meta name="claude:search" content="Interactive explainer of Java garbage collection, chapter 4 of a JVM internals guide. Replay real G1 runs one collection at a time and see all 64 heap regions before and after: eden, survivor, old and humongous. Compare a cache, big arrays and a memory leak, read a GC log line, and compare G1, Parallel and ZGC. White page with carmine and blue, like a visual GC log viewer.">
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Literata:opsz,wght@7..72,400;7..72,600&family=JetBrains+Mono:wght@400;600&display=swap">
+<link rel="stylesheet" href="../shared/style.css">
+<style>
+.say p{color:var(--ink)}.say span{display:block;font-size:15px;color:var(--mut)}
+.heaps{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr) minmax(0,1.1fr);gap:20px 32px}
+.heaps .lab b{color:var(--ink)}
+.grid{display:grid;grid-template-columns:repeat(8,minmax(0,1fr));gap:3px}
+.grid i,.key i{--c:transparent;font:600 14px/1 var(--mono);display:flex;align-items:center;justify-content:center;border-radius:3px;border:1px solid var(--line);background:linear-gradient(to top,var(--c) var(--f,100%),transparent 0)}
+.grid i{height:30px}.key i{width:26px;height:24px;flex:none}
+i.E{--c:var(--new);border-color:var(--blue)}i.S{--c:var(--blue);color:var(--bg);border-color:var(--blue)}i.O{--c:var(--dot);border-color:var(--dot)}i.H{--c:var(--ink);color:var(--bg);border-color:var(--ink)}
+.grid i.pick,.key i.pick{outline:3px solid var(--red);outline-offset:-2px}
+.key{display:flex;flex-wrap:wrap;gap:8px 22px;font-size:15px;margin:16px 0 0;padding:0;list-style:none}.key li{display:flex;align-items:center;gap:8px;margin:0}
+#hist{display:block;width:100%;height:236px;cursor:pointer}#hist text{font:13px Literata,Georgia,serif;fill:var(--mut)}
+.tlab{position:relative;height:54px;border:2px solid var(--ink);border-radius:6px;display:flex;overflow:hidden;margin:10px 0 8px}.tlab i{flex:0 0 12.5%;background:var(--blue);border-right:2px solid var(--bg)}.tlab i.old{background:var(--dot)}
+.tlab::after{content:"";width:4px;background:var(--red)}
+.log{display:grid;grid-template-columns:minmax(0,300px) minmax(0,1fr);margin-top:16px}.log>*{border-top:1px solid var(--line);padding:10px 16px 10px 0;margin:0}
+@media(max-width:940px){.two .row{grid-template-columns:minmax(0,1fr)}.heaps{grid-template-columns:minmax(0,1fr) minmax(0,1fr)}.heaps>:last-child{grid-column:1/-1}#hist{height:200px}}
+@media(max-width:640px){.heaps{gap:18px 14px}.grid{gap:2px}.grid i{height:24px;font-size:13px}.log{grid-template-columns:minmax(0,1fr)}.log>p{border:0;padding-top:0}.log>code{padding-bottom:4px}}
+</style></head><body>
+<header><h1>What happens to the objects you create and forget?</h1>
+<p style="max-width:82ch">The garbage collector copies the objects still in use somewhere else, then reuses the space they left. These are real runs of a small order service in a 64 MB heap, which G1 splits into 64 regions. Each step is one collection.</p></header>
+<main><div class="stepper">
+<div class="tabs" role="tablist" aria-label="What the program keeps" id="tabs"></div><p class="intro" id="intro"></p>
+<div class="ctl"><button id="prev">Previous</button><button id="next">Next collection</button><button id="play">Play</button><label><span id="pos"></span><input id="scrub" type="range" min="0" aria-label="Collection"></label></div>
+<div class="say" id="say" aria-live="polite"></div>
+<div class="heaps"><div><p class="lab" id="lb"></p><div class="grid" id="before" role="img"></div></div><div><p class="lab" id="la"></p><div class="grid" id="after" role="img"></div></div>
+<div><p class="lab">Heap in use over the whole run. Click to jump.</p><svg id="hist" role="img"></svg><p class="small mut" id="cap" style="margin:0"></p></div></div>
+<ul class="key"><li><i class="E">E</i>Eden: new objects</li><li><i class="S">S</i>Survivor: lived through a collection</li><li><i class="O">O</i>Old: moved out of young</li><li><i class="H">H</i>One big array, over several regions</li><li><i class="O pick">O</i>Picked for cleaning</li><li><i></i>Free</li></ul></div>
+
+<section style="margin-top:32px"><h2>Creating an object is just moving a pointer</h2><div class="two"><div><p>Each thread gets its own piece of eden. To create an object, it takes the next free bytes and moves a pointer forward. There is no lock, and no search for a gap of the right size.</p><p>When the piece is full, the thread asks for another. When G1 has handed out all the eden it planned to, a collection starts.</p></div>
+<div><p class="lab">One thread’s buffer. Illustration: a real one holds thousands of objects.</p><div class="tlab" id="tlab"></div><div class="ctl" style="margin:10px 0 0"><button id="make">new Line(12, 250)</button><span id="tsay" class="mut" aria-live="polite"></span></div></div></div></section>
+
+<section><h2>You pay for what survives, not for what dies</h2><p>Every collection here clears the same 128 MB of new objects. Only the amount still in use changes, because that is what has to be copied.</p><div id="surv"></div>
+<div class="two" style="margin-top:26px"><div><h3>That’s why the heap has generations</h3><p>Most objects die young. Collecting only the young regions finds a lot of garbage with little to copy.</p></div><div><h3>Survivors move to old</h3><p>An object that survives 15 collections moves to an old region. It moves sooner if the survivor regions are short of room, which is what happens in the cache run above.</p></div></div></section>
+
+<section><h2>Three collectors, the same work</h2><p>The same service, now keeping up to 420 MB in a 1.5 GB heap. Parallel and G1 stop your code while they copy. ZGC copies while your code runs, so its pauses are tiny, but it used more CPU.</p>
+<div class="two" style="margin-top:14px"><div><h3>Longest pause</h3><div id="cp"></div></div><div><h3>CPU time for the whole run</h3><div id="cc"></div></div></div></section>
+
+<section><h2>Try it on your app</h2><p>Turn on the log at startup. It costs very little, and many teams leave it on in production.</p><pre class="cmd" id="cmd">java -Xlog:gc*:file=gc.log -jar app.jar</pre><button id="copy" style="margin-top:10px">Copy command</button>
+<p style="margin-top:16px">Already running? This turns it on without a restart. Use a full path for the file.</p><pre class="cmd">jcmd &lt;pid&gt; VM.log what=gc output=/tmp/gc.log</pre>
+<h3 style="margin-top:30px">How to read a line</h3><pre id="line"></pre><div class="log" id="parts"></div></section>
+
+<section><h2>When this matters in production</h2><div class="three"><div><h3>Leak, or just busy?</h3><p>Look at the heap right after each collection. If those low points stay level, the app is busy. If they keep rising, something is holding on to objects. A high peak on its own tells you nothing.</p></div>
+<div><h3>Latency spikes</h3><p>Search the log for <code>Pause Full</code> and <code>Evacuation Failure</code>. Both mean the heap ran out of room. Give it more, or keep less. If ordinary pauses are too long for you, try ZGC.</p></div>
+<div><h3>Small containers</h3><p>With one CPU, or less than about 1.8 GB of memory, JDK 25 picks the Serial collector instead of G1. By default the heap may use only a quarter of the memory. Set both yourself.</p></div></div></section>
+
+<section><h2>Next: why is my service slow at first?</h2><p>A new JVM runs your bytecode one instruction at a time, and compiles only what turns out to be hot. The next chapter follows one method as it warms up.</p>
+<p><a href="../03-memory-layout/index.html">Back to chapter 3: Memory layout</a></p>
+<p class="small mut" style="margin-top:22px">Region maps come from G1’s own log, on OpenJDK <span id="jdk"></span> with 4 CPUs, and were checked against the sizes in each log line. Brief pauses that only end marking are not shown as steps. Survivor figures are medians of <span id="n"></span> collections each, and collector figures are medians of three runs. They come from one small program on a shared cloud machine, so expect different numbers, and measure your own app before you switch. Left out: tuning flags, and how marking and barriers work inside.</p></section>
+</main>
+<script src="capture.js"></script>
+<script>
+{
+const C = window.CAPTURE, $ = i => document.getElementById(i), esc = s => String(s).replace(/[&<>]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;' }[c]));
+const RUNS = [
+  ['nothing', 'Keep nothing', 'Every request’s objects are forgotten as soon as it finishes. This is the easy case, and the most common one.'],
+  ['recent', 'Keep a cache', 'One request in four is kept until newer ones push it out, like a cache. Objects live long enough to reach old regions, then die there.'],
+  ['reports', 'Create big arrays', 'Now and then the service builds a 2.5 MB array, and keeps the last four.'],
+  ['everything', 'Leak memory', 'One request in four is kept and never released. Watch the low points in the chart.']];
+const NAMES = { Normal: 'Young collection', 'Concurrent Start': 'Young collection, and marking starts', 'Prepare Mixed': 'Young collection, after marking', Mixed: 'Mixed collection', Full: 'Full collection' };
+let id = RUNS[0][0], k = 0, timer = 0;
+const run = () => C.runs[id], count = (t, c) => [...t.type].filter(x => x === c).length, picked = t => [...t.set].filter(x => x === '2').length;
+const s = (n, w) => `${n} ${w}${n === 1 ? '' : 's'}`;
+
+function tell(p, i) {
+  const b = p.before, a = p.after, E = count(b, 'E'), S = count(b, 'S'), toS = count(a, 'S'), old = count(a, 'O') - count(b, 'O'), freed = p.from - p.to, out = [];
+  const r = run(), from = i ? r.pauses[i - 1].at : 0, mark = r.remarks.find(m => m[0] > from && m[0] < p.at);
+  if (p.kind === 'Full') {
+    out.push(`There was no room left to copy anything, so G1 stopped your code and compacted the whole heap. ${freed > 0 ? `It freed only ${freed} MB, because the rest is still referenced.` : 'It freed nothing, because everything is still referenced.'}`);
+  } else if (!E && !S) out.push('There were no young regions to collect. Every region is old, and full of objects that are still referenced.');
+  else if (p.failed) out.push(`G1 tried to empty ${s(E + S, 'young region')} but ran out of free regions to copy into. What it couldn’t move stays put, and those regions become old. The log calls this an evacuation failure.`);
+  else {
+    if (mark) out.push(mark[1] - mark[2] > 0 ? `Since the last step, marking finished. It found ${mark[1] - mark[2]} MB of old regions with nothing in use and freed them at once.` : 'Since the last step, marking finished. It found no old region that was completely unused.');
+    out.push(id === 'nothing' || id === 'reports' ? `G1 emptied ${s(E, 'eden region')}${S ? ` and ${s(S, 'survivor region')}` : ''}. Almost nothing in them was still in use, so what was left fits in ${s(toS, 'survivor region')}.`
+      : `G1 emptied ${s(E, 'eden region')}${S ? ` and ${s(S, 'survivor region')}` : ''}. It copied what was still in use into ${s(toS, 'survivor region')}${old > 0 && p.kind !== 'Mixed' ? ` and ${s(old, 'more old region')}` : p.kind === 'Mixed' ? ' and old regions' : ''}.`);
+    if (p.kind === 'Mixed') { const n = picked(b) - picked(a); if (n > 0) out.push(`It also cleaned ${n === 1 ? 'the old region' : `the ${n} old regions`} outlined in red.`); }
+    if (p.kind === 'Prepare Mixed' && picked(b)) out.push(`${picked(b) === 1 ? 'The old region outlined in red is' : `The ${picked(b)} old regions outlined in red are`} mostly garbage and will be cleaned next.`);
+  }
+  const big = count(b, 'H') - count(a, 'H');
+  if (big > 0) out.push(`It also freed ${s(big, 'big array')}, without copying. An array larger than half a region gets whole regions to itself: here, three.`);
+  if (p.kind === 'Concurrent Start') out.push(p.humongous ? 'A new big array pushed the heap over G1’s threshold, so this also planned to mark the old regions. Freeing the unused arrays was enough, and the marking was cancelled.'
+    : E || S ? 'Old regions have grown past G1’s threshold. So it also starts marking: finding what is still in use in them, while your code keeps running.' : '');
+  if (r.oom && i === r.pauses.length - 1) out.push('With nothing left to free, the program ended with an OutOfMemoryError.');
+  return out.filter(Boolean).join(' ');
+}
+function grid(el, t, mb) {
+  el.innerHTML = [...t.type].map((c, i) => {
+    const f = parseInt(t.fill[i], 16) * 10, big = c === 'H' || c === 'h';
+    return c === 'F' ? '<i></i>' : `<i class="${big ? 'H' : c}${t.set[i] === '2' ? ' pick' : ''}" style="--f:${big ? 100 : f}%">${c === 'h' ? '' : c}</i>`;
+  }).join('');
+  el.setAttribute('aria-label', `${count(t, 'E')} eden, ${count(t, 'S')} survivor, ${count(t, 'O')} old, ${count(t, 'H')} big arrays, ${count(t, 'F')} free regions. ${mb} MB in use.`);
+}
+function chart() {
+  const svg = $('hist'), w = svg.clientWidth, h = svg.clientHeight, ps = run().pauses, end = ps[ps.length - 1].at * 1.03;
+  if (!w) return;
+  const x = t => 26 + t / end * (w - 34), y = m => h - 8 - m / 70 * (h - 16);
+  const ev = [...ps.map(p => [p.at, p.from, p.to]), ...run().remarks.filter(r => r[1] !== r[2])].sort((a, b) => a[0] - b[0]);
+  const line = ev.map(([t, a, b]) => `L${x(t)} ${y(a)}L${x(t)} ${y(b)}`).join('');
+  svg.setAttribute('viewBox', `0 0 ${w} ${h}`);
+  svg.innerHTML = run().marks.map(([a, b]) => `<rect x="${x(a)}" y="${y(64)}" width="${Math.max(2, x(b) - x(a))}" height="${y(0) - y(64)}" fill="var(--new)"/>`).join('') +
+    [0, 32, 64].map(m => `<line x1="26" x2="${w - 8}" y1="${y(m)}" y2="${y(m)}" stroke="var(--line)"/><text x="0" y="${y(m) + 4}">${m}</text>`).join('') +
+    `<path d="M${x(0)} ${y(0)}${line}" fill="none" stroke="var(--dot)" stroke-width="2" stroke-linejoin="round"/>` +
+    ps.map(p => `<circle cx="${x(p.at)}" cy="${y(p.to)}" r="3" fill="${p.kind === 'Full' ? 'var(--red)' : 'var(--blue)'}"/>`).join('') +
+    `<line x1="${x(ps[k].at)}" x2="${x(ps[k].at)}" y1="${y(67)}" y2="${y(0)}" stroke="var(--ink)" stroke-width="2"/>`;
+  $('cap').textContent = `MB in use. Dots: after each collection${ps.some(p => p.kind === 'Full') ? ', red if full' : ''}.${run().marks.length ? ' Shaded: marking.' : ''}`;
+  svg.setAttribute('aria-label', `Heap in use: ${ps.map(p => `${p.from} to ${p.to}`).join(', ')} MB`);
+  svg.onclick = e => { const t = (e.clientX - svg.getBoundingClientRect().left - 26) / (w - 34) * end; stop(); go(ps.reduce((n, p, i) => Math.abs(p.at - t) < Math.abs(ps[n].at - t) ? i : n, 0)); };
+}
+function say(p) {
+  const head = p.from === p.to ? `still ${p.to} MB` : `${p.from} MB down to ${p.to} MB`;
+  $('say').innerHTML = `<b>${NAMES[p.kind]}: ${head}</b><p>${esc(tell(p, k))}</p><span>Your code stopped for ${p.ms.toFixed(1)} ms, ${Math.round(p.at * 1000)} ms after the JVM started.</span>`;
+}
+function draw() {
+  const ps = run().pauses, p = ps[k];
+  $('tabs').innerHTML = RUNS.map(r => `<button role="tab" id="tab-${r[0]}" data-r="${r[0]}" aria-selected="${r[0] === id}">${r[1]}</button>`).join('');
+  $('intro').textContent = RUNS.find(r => r[0] === id)[2];
+  say(p);
+  $('lb').innerHTML = `Before: <b>${p.from} MB</b> in use`; $('la').innerHTML = `After: <b>${p.to} MB</b> in use`;
+  grid($('before'), p.before, p.from); grid($('after'), p.after, p.to);
+  $('pos').textContent = `${k + 1} of ${ps.length}`; $('scrub').max = ps.length - 1; $('scrub').value = k;
+  $('prev').disabled = k === 0; $('next').disabled = k === ps.length - 1;
+  chart();
+}
+// Give the text the height of its longest step, so the page doesn't move while stepping.
+function fit() {
+  const at = k, el = $('say'); let h = 0;
+  el.style.minHeight = '';
+  for (k = 0; k < run().pauses.length; k++) { say(run().pauses[k]); h = Math.max(h, el.offsetHeight); }
+  el.style.minHeight = h + 'px'; k = at; draw();
+}
+const stop = () => { clearInterval(timer); timer = 0; $('play').textContent = 'Play'; };
+function go(n) { const end = run().pauses.length - 1; k = Math.max(0, Math.min(end, n)); if (k === end) stop(); draw(); }
+function open(r) { if (!C.runs[r]) return; stop(); id = r; k = 0; fit(); }
+$('prev').onclick = () => { stop(); go(k - 1); }; $('next').onclick = () => { stop(); go(k + 1); };
+$('play').onclick = () => { if (timer) return stop(); if (k === run().pauses.length - 1) go(0); $('play').textContent = 'Pause'; timer = setInterval(() => go(k + 1), id === 'everything' ? 900 : 1800); };
+$('scrub').oninput = e => { stop(); go(+e.target.value); };
+$('tabs').onclick = e => { const b = e.target.closest('[data-r]'); if (b) { const r = b.dataset.r; history.replaceState(null, '', '#' + r); open(r); $('tab-' + r).focus(); } };
+document.querySelector('.stepper').addEventListener('keydown', e => {
+  if (e.target.id === 'scrub' || !['ArrowLeft', 'ArrowRight'].includes(e.key)) return;
+  e.preventDefault(); const d = e.key === 'ArrowRight' ? 1 : -1;
+  if (e.target.dataset.r) { const r = RUNS[(RUNS.findIndex(x => x[0] === id) + d + 4) % 4][0]; open(r); $('tab-' + r).focus(); } else { stop(); go(k + d); }
+});
+addEventListener('hashchange', () => open(location.hash.slice(1)));
+let wide = 0;
+const ro = new ResizeObserver(() => { if (innerWidth !== wide) { wide = innerWidth; fit(); } else chart(); }); ro.observe($('hist'));
+if (document.fonts) document.fonts.ready.then(fit);
+
+let used = 3, buf = 1;
+function tlab(msg) { $('tlab').innerHTML = Array.from({ length: used }, (_, i) => `<i${i === used - 1 && msg ? '' : ' class="old"'}></i>`).join(''); $('tsay').textContent = msg; }
+$('make').onclick = () => { if (used === 8) { used = 1; buf++; tlab('That buffer was full, so the thread got a new one.'); } else { used++; tlab('24 bytes taken. The pointer moved.'); } };
+tlab('');
+
+const bar = (name, v, max, label, c) => `<div class="row"><div>${name}</div><div class="bar"><i style="width:${Math.max(.6, v / max * 68)}%;background:var(--${c});border-radius:3px"></i><span>${label}</span></div></div>`;
+const V = C.survivors, top = Math.max(...V.map(v => v[1]));
+$('surv').innerHTML = V.map(([mb, ms]) => bar(mb < 1 ? 'Almost nothing survives' : `${Math.round(mb)} MB survives`, ms, top, ms.toFixed(1) + ' ms pause', 'blue')).join('');
+$('n').textContent = Math.min(...V.map(v => v[2]));
+const K = C.collectors, L = { Parallel: 'Parallel', G1: 'G1, the default', Z: 'ZGC' }, big = i => Math.max(...Object.values(K).map(v => v[i]));
+$('cp').innerHTML = Object.keys(L).map(g => bar(L[g], K[g][0], big(0), K[g][0] < 1 ? K[g][0].toFixed(2) + ' ms' : Math.round(K[g][0]) + ' ms', 'red')).join('');
+$('cc').innerHTML = Object.keys(L).map(g => bar(L[g], K[g][2], big(2), (K[g][2] / 1000).toFixed(1) + ' s', 'dot')).join('');
+
+const P = C.runs.recent.pauses[0], txt = P.line.replace(/\s+\]/g, ']'), m = txt.match(/^(\[[\d.]+s\])(\[.*?\]\[.*?\]) (GC\(\d+\)) (Pause Young) (\(Normal\)) (\(G1 Evacuation Pause\)) (\d+M->\d+M)(\(\d+M\)) ([\d.]+ms)$/);
+$('line').textContent = txt;
+$('parts').innerHTML = [
+  [m[1], 'Time since the JVM started.'], [m[2], 'Log level and topic.'], [m[3], 'Collection number. All lines about one collection share it.'],
+  [m[4], 'Your code was stopped for a young collection.'],
+  [m[5], 'The kind. Others are Concurrent Start, Prepare Mixed and Mixed.'],
+  [m[6], 'The cause. This is the ordinary one: eden was full.'],
+  [m[7], 'Heap in use before and after. The second number is the one to watch.'],
+  [m[8], 'The current size of the heap.'], [m[9], 'How long your code was stopped.']].map(([a, b]) => `<code>${esc(a)}</code><p>${b}</p>`).join('');
+$('jdk').textContent = C.jdk;
+$('copy').onclick = () => navigator.clipboard.writeText($('cmd').textContent).then(() => $('copy').textContent = 'Copied', () => getSelection().selectAllChildren($('cmd')));
+
+const hot = window.claude && window.claude.hot; // keeps the reader's place when a hosted page updates
+const start = d => { open((d && d.id) || location.hash.slice(1)); if (d && d.id) go(d.k); };
+fit();
+if (hot && hot.snapshot) hot.snapshot(() => ({ id, k }));
+if (hot && hot.ready) hot.ready(start); else start(hot && hot.data);
+}
+</script></body></html>

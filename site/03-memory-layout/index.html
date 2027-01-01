@@ -22,11 +22,9 @@
 .bits{display:flex;gap:3px;margin:16px 0 14px}.bits i{height:34px;border-radius:3px;background:var(--dot)}.bits i.ch{background:var(--red)}
 .bf{display:grid;grid-template-columns:minmax(0,1fr) auto;gap:0 18px}.bf>*{padding:9px 0;border-top:1px solid var(--line)}.bf b{font-family:var(--mono);font-size:16px;text-align:right}.bf .ch{color:var(--red)}
 .bf small{color:var(--mut);font-size:14px;margin-left:8px}
-.row{display:grid;grid-template-columns:minmax(0,230px) minmax(0,1fr);gap:4px 20px;align-items:center;margin:14px 0}
-.bar{display:flex;align-items:center}.bar i{height:26px;flex:none}.bar i:first-child{border-radius:3px 0 0 3px}.bar span{padding-left:10px;white-space:nowrap}
-.row small{display:block;color:var(--mut);font-size:14px}
+.bar i:first-child{border-radius:3px 0 0 3px}
 @media(max-width:800px){.build{grid-template-columns:minmax(0,1fr)}.pic{order:-1}}
-@media(max-width:640px){.row{grid-template-columns:minmax(0,1fr)}.mem{grid-template-columns:22px repeat(8,minmax(0,1fr));gap:3px;font-size:13px}.mem>*{padding:0 5px}.tell{min-height:7.2em}}
+@media(max-width:640px){.mem{grid-template-columns:22px repeat(8,minmax(0,1fr));gap:3px;font-size:13px}.mem>*{padding:0 5px}.tell{min-height:7.2em}}
 </style></head><body>
 <header><h1>Why does an object with two ints take 24 bytes?</h1>
 <p style="max-width:82ch">Two ints are 8 bytes. The rest is a header that the JVM puts on every object, and padding that rounds the size up to a multiple of 8. Add and remove fields to see which ones cost memory and which are free.</p></header>
@@ -69,6 +67,7 @@
 <div><h3>Compact headers</h3><p>JDK 25 can shrink the header to 8 bytes with <code>-XX:+UseCompactObjectHeaders</code>. It’s off by default. It helps most when you have many small objects, so measure with your own.</p></div></div></section>
 
 <section><h2>Next: what happens to all these objects?</h2><p>A busy service creates millions of small objects a second and forgets most of them at once. The garbage collection chapter follows them from creation to removal.</p>
+<p><a href="../04-garbage-collection/index.html">Chapter 4: Allocation and garbage collection</a></p>
 <p><a href="../01-bytecode/index.html" id="back">Back to chapter 1: Bytecode</a></p>
 <p class="small mut" style="margin-top:22px">Every layout you can build here was measured, not calculated: 462 combinations of fields in four JVM setups, on OpenJDK <span id="jdk"></span>, 64-bit x86. Mark word values were read from memory and checked against the object’s real age, hash code and lock state. Left out: inherited fields, <code>@Contended</code>, and off-heap memory.</p></section>
 </main>
