@@ -1,0 +1,69 @@
+<!DOCTYPE html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Bytecode step by step</title>
+<meta name="claude:search" content="Interactive explainer of JVM bytecode for Java developers, chapter 1 of a JVM internals guide. Step through four small methods one instruction at a time and watch the operand stack, local variables, call frames and heap objects change: a branch, object creation, method calls and a lambda. White page with carmine and blue, similar to a visual debugger for javap output.">
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Literata:opsz,wght@7..72,400;7..72,600&family=JetBrains+Mono:wght@400;600&display=swap">
+<link rel="stylesheet" href="../shared/style.css"></head><body>
+<header><h1>What does the JVM run when it runs your method?</h1>
+<p style="max-width:82ch">Not your Java, and not yet machine code. <code>javac</code> turns each method into bytecode: simple instructions for an imaginary machine that does all its work on a small stack. Step through four methods to see how that machine works.</p></header>
+<main>
+<div id="stepper"></div>
+
+<section><h2>A loop is just a jump backwards</h2>
+<div class="two"><div><p>Bytecode has no <code>for</code> or <code>while</code>. At 7, the method leaves the loop when <code>i</code> reaches the array’s length. At 19, <code>goto 4</code> returns to the test.</p>
+<p>That backward jump matters later. HotSpot counts how often it is taken, and uses the count to spot a hot loop worth compiling, even if its method was called only once.</p><pre id="loopsrc" style="margin-top:18px"></pre></div><pre id="loop"></pre></div></section>
+
+<section><h2>Read the names</h2><p>There are about 200 instructions, but a few patterns cover most of what you’ll meet.</p>
+<div class="rows" id="names"></div></section>
+
+<section><h2>Try it on your code</h2><p>Point <code>javap</code> at your compiled classes. <code>-c</code> prints the bytecode, <code>-l</code> the debug tables, and <code>-p</code> includes private methods, which is where lambda bodies live.</p>
+<pre class="cmd" id="cmd">javap -c -l -p -cp target/classes com.acme.Pricing</pre><button id="copy" style="margin-top:10px">Copy command</button>
+<h3 style="margin-top:30px">How to read what it prints</h3><p>This is the real output for <code>total</code>, the first example above.</p><div class="rows" id="javap"></div></section>
+
+<section><h2>When this matters in production</h2>
+<div class="three"><div><h3>Method size affects speed</h3><p>HotSpot uses bytecode size when deciding what to inline. By default the limits are <span id="small">35</span> bytes for ordinary methods and <span id="hot">325</span> for hot ones. It also won’t compile a method over 8,000 bytes, which generated code can reach.</p></div>
+<div><h3>Debug tables make errors readable</h3><p>Line numbers in stack traces come from the line table. Plain <code>javac</code> leaves out variable names unless you pass <code>-g</code>, so a NullPointerException then says <code>&lt;local1&gt;</code> where it could have named your variable.</p></div>
+<div><h3>Shorter isn’t faster</h3><p>Hot code is compiled to machine instructions, with much of the stack traffic gone. Use bytecode to see what <code>javac</code> produced, and a profiler to see what is slow.</p></div></div></section>
+
+<section><h2>Next: why does that object take 24 bytes?</h2><p>The <code>Line</code> in the second example holds two ints, which is 8 bytes of data. On a default JDK 25 it takes up 24 bytes of heap. The memory layout chapter shows where the rest goes.</p>
+<p class="small mut" style="margin-top:22px">Captured with OpenJDK <span id="jdk"></span>. The step-through is a replay, because a debugger can’t read the operand stack. Its instructions, int variables and results were checked against a real JVM, one step at a time. Left out of this chapter: the full instruction set, the class file format and how the verifier works. All three are in the <a href="https://docs.oracle.com/javase/specs/jvms/se25/html/index.html">JVM specification</a>.</p></section>
+</main>
+<script src="capture.js"></script><script src="../shared/stepper.js"></script><script src="notes.js"></script>
+<script>
+{
+const C = window.CAPTURE, $ = i => document.getElementById(i), esc = s => String(s).replace(/[&<>]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;' }[c]));
+makeStepper($('stepper'), C, [
+  { id: 'arithmetic', tab: 'A branch', intro: 'An order total with 10% off for ten items or more. Run it with 12 items, then with 3, and watch the path change.' },
+  { id: 'object', tab: 'Creating an object', intro: 'One new expression is several separate steps: make the object, copy its reference, then run the constructor.' },
+  { id: 'calls', tab: 'Calling methods', intro: 'Every call gets its own frame, with its own stack and variables. Switch the discount to see one instruction run different code.' },
+  { id: 'lambda', tab: 'A lambda', intro: 'The lambda’s code is an ordinary method. The object that carries it is set up by the JVM the first time this line runs.' }
+], note);
+
+const loop = C.methods['Shop.units'].code;
+$('loop').innerHTML = loop.map(([a, t]) => `<div class="ln${a === 7 || a === 19 ? ' on' : ''}">${String(a).padStart(2)}  ${esc(t)}</div>`).join('');
+const at = C.source.findIndex(l => l.includes(' units('));
+$('loopsrc').textContent = C.source.slice(at, C.source.indexOf('    }', at) + 1).map(l => l.slice(4)).join('\n');
+
+$('names').innerHTML = [
+  ['i  l  f  d  a', 'The first letter is the type: int, long, float, double or reference. On the stack, boolean, byte, short and char are all ints.'],
+  ['iload_0   iload 7', 'Copy a local variable to the stack. Slots 0 to 3 have short one-byte forms. A long or double takes two slots.'],
+  ['istore_2', 'Pop the stack into a local variable.'],
+  ['iconst_5  bipush 10  sipush 499  ldc', 'Push a constant. Larger numbers and strings come from the class’s constant pool, through ldc.'],
+  ['if_icmplt 17   goto 4', 'Jump to an offset in the same method, if the test passes or always.'],
+  ['getfield   putfield', 'Read or write an object’s field. getstatic and putstatic do the same for static fields.'],
+  ['invokestatic   invokevirtual   invokeinterface', 'Call a method: a static one, one chosen by the object’s class, or one named by an interface.'],
+  ['invokespecial', 'Call exactly this method, with no choice by class. Used for constructors and super calls.'],
+  ['invokedynamic', 'Let a bootstrap method decide what to call, once. Used for lambdas and, since Java 9, for joining strings with +.']
+].map(([a, b]) => `<code>${esc(a)}</code><p>${esc(b)}</p>`).join('');
+
+const jp = C.javap, l = jp.findIndex(x => x.includes('LineNumberTable')), v = jp.findIndex(x => x.includes('LocalVariableTable'));
+$('javap').innerHTML = [
+  ['Code', 'The number before each instruction is its offset in bytes, not a line number. Jumps point to these offsets, and the gaps show which instructions are longer than one byte.', jp.slice(0, l)],
+  ['LineNumberTable', 'Maps your source lines to offsets. Stack traces, debuggers and profilers all depend on it.', jp.slice(l, v)],
+  ['LocalVariableTable', 'Gives each slot its name and the range of offsets where it is in use. gross starts at 4, just after it is first stored. I means int.', jp.slice(v)]
+].map(([h, t, p]) => `<div><h3>${h}</h3><p>${t}</p></div><pre>${esc(p.join('\n'))}</pre>`).join('');
+
+$('small').textContent = C.flags.MaxInlineSize; $('hot').textContent = C.flags.FreqInlineSize; $('jdk').textContent = C.jdk;
+$('copy').onclick = () => navigator.clipboard.writeText($('cmd').textContent).then(() => $('copy').textContent = 'Copied', () => getSelection().selectAllChildren($('cmd')));
+}
+</script></body></html>
