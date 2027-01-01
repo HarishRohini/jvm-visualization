@@ -1,0 +1,189 @@
+<!DOCTYPE html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Object memory layout</title>
+<meta name="claude:search" content="Interactive explainer of how Java objects are laid out in memory, chapter 3 of a JVM internals guide. Add and remove fields and watch the object’s bytes rearrange: header, data and padding. Switch on compact object headers or a heap over 32 GB, read the mark word, and compare boxed and primitive storage. White page with carmine and blue, like an interactive JOL.">
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Literata:opsz,wght@7..72,400;7..72,600&family=JetBrains+Mono:wght@400;600&display=swap">
+<link rel="stylesheet" href="../shared/style.css">
+<style>
+.ctl.top{margin:18px 0 6px}.ctl .lab{margin:0}
+.build{display:grid;grid-template-columns:minmax(0,5fr) minmax(0,7fr);gap:24px 40px;border-top:2px solid var(--ink);margin-top:14px;padding-block:18px clamp(28px,4vw,48px)}
+.cls{font:14px/1.5 var(--mono)}.cls>div{display:flex;align-items:center;justify-content:space-between;min-height:44px;border-bottom:1px solid var(--line);padding-left:2ch}
+.cls>div:first-child,.cls>div:last-child{padding-left:0;border:0;min-height:34px}
+.cls button{border:0;font-size:15px;font-weight:400;color:var(--mut);padding:8px}
+.add{display:grid;grid-template-columns:repeat(auto-fill,minmax(132px,1fr));gap:8px;margin:8px 0 0}
+.add button{text-align:left;padding:8px 12px}.add small{display:block;font-weight:400;font-size:14px;color:var(--mut);margin-top:2px}.add .free small{color:var(--blue);font-weight:600}
+.tot{display:flex;align-items:baseline;gap:6px 18px;flex-wrap:wrap}.tot b{font-size:46px;line-height:1.05;font-weight:600}
+.tell{min-height:5.6em;margin:8px 0 6px}
+.mem{display:grid;grid-template-columns:30px repeat(8,minmax(0,1fr));gap:4px;font-size:14px;align-content:start;min-height:236px}
+.mem>*{height:44px;line-height:44px;border-radius:4px;padding:0 8px;white-space:nowrap;overflow:hidden}
+.mem .off{padding:0;font:13px/44px var(--mono);color:var(--mut)}
+.h{background:var(--dot);color:light-dark(#10131a,#eceae4)}.d{background:var(--blue);color:var(--bg);font-weight:600}.g{border:1px dashed var(--mut);color:var(--mut)}
+.mem .one{padding:0;text-align:center}
+.bits{display:flex;gap:3px;margin:16px 0 14px}.bits i{height:34px;border-radius:3px;background:var(--dot)}.bits i.ch{background:var(--red)}
+.bf{display:grid;grid-template-columns:minmax(0,1fr) auto;gap:0 18px}.bf>*{padding:9px 0;border-top:1px solid var(--line)}.bf b{font-family:var(--mono);font-size:16px;text-align:right}.bf .ch{color:var(--red)}
+.bf small{color:var(--mut);font-size:14px;margin-left:8px}
+.row{display:grid;grid-template-columns:minmax(0,230px) minmax(0,1fr);gap:4px 20px;align-items:center;margin:14px 0}
+.bar{display:flex;align-items:center}.bar i{height:26px;flex:none}.bar i:first-child{border-radius:3px 0 0 3px}.bar span{padding-left:10px;white-space:nowrap}
+.row small{display:block;color:var(--mut);font-size:14px}
+@media(max-width:800px){.build{grid-template-columns:minmax(0,1fr)}.pic{order:-1}}
+@media(max-width:640px){.row{grid-template-columns:minmax(0,1fr)}.mem{grid-template-columns:22px repeat(8,minmax(0,1fr));gap:3px;font-size:13px}.mem>*{padding:0 5px}.tell{min-height:7.2em}}
+</style></head><body>
+<header><h1>Why does an object with two ints take 24 bytes?</h1>
+<p style="max-width:82ch">Two ints are 8 bytes. The rest is a header that the JVM puts on every object, and padding that rounds the size up to a multiple of 8. Add and remove fields to see which ones cost memory and which are free.</p></header>
+<main>
+<div class="ctl top" id="presets"></div>
+<div class="build"><div><div class="cls" id="cls"></div>
+<p class="lab" style="margin:18px 0 0">Add a field. Below each: what it would add to the object.</p><div class="add" id="add"></div></div>
+<div class="pic"><div class="tot"><b id="size"></b><span id="split"></span></div>
+<p class="tell" id="tell" aria-live="polite"></p>
+<div class="mem" id="mem" role="img"></div>
+<div class="ctl"><button id="compact" aria-pressed="false">Compact headers</button><button id="big" aria-pressed="false">Heap of 32 GB or more</button></div></div></div>
+
+<section><h2>Four rules explain every layout above</h2>
+<div class="two" style="margin-top:18px"><div><h3>The header comes first</h3><p>12 bytes by default: an 8-byte mark word and a 4-byte pointer to the class. You pay it even for an object with no fields.</p>
+<h3 style="margin-top:22px">Each field starts at a multiple of its own size</h3><p>A long can start at 16 but not at 12. With the default header, that leaves a 4-byte gap, and HotSpot tries to fill it with something smaller.</p></div>
+<div><h3>HotSpot picks the field order</h3><p>Bigger primitives go first where they fit, then references. The order you write them in makes no difference, so there’s no point rearranging fields by hand.</p>
+<h3 style="margin-top:22px">The total is rounded up to a multiple of 8</h3><p>So shrinking a field often saves nothing, and adding one is sometimes free. What counts is crossing the next multiple of 8.</p></div></div></section>
+
+<section><h2>What the JVM keeps in the mark word</h2>
+<div class="two"><div><p>Those first 8 bytes hold 64 bits of bookkeeping. Here is one <code>Line</code>, read from memory at four moments in its life.</p>
+<div class="ctl" id="states"></div><p id="stell" style="min-height:8em" aria-live="polite"></p></div>
+<div><p class="lab" style="margin:0">64 bits, highest first. Red is what just changed.</p><div class="bits" id="bits" aria-hidden="true"></div><div class="bf" id="bf"></div></div></div></section>
+
+<section><h2>Small values carry the biggest overhead</h2><p>Blue is the data you asked for. Grey is everything else. Sizes are for the default setup.</p><div id="small"></div></section>
+
+<section><h2>The same million pairs: 8 MB or 72 MB</h2><p>Each holds one million pairs of ints. The data is 8 MB in every case; only the objects around it change.</p><div id="pairs"></div>
+<p style="margin-top:18px">In the map, every pair needs three objects: an entry and two boxed Integers. Small Integers, from −128 to 127, are shared and cost nothing extra, so the map here uses larger ones.</p></section>
+
+<section><h2>Try it on your app</h2><p>This lists the classes that use the most memory in a running JVM:</p>
+<pre class="cmd" id="cmd">jcmd &lt;pid&gt; GC.class_histogram</pre><button id="copy" style="margin-top:10px">Copy command</button>
+<p style="margin-top:14px"><b>Careful in production:</b> it runs a full garbage collection first, which pauses the app. Add <code>-all</code> to skip that and count dead objects too.</p>
+<h3 style="margin-top:28px">How to read it</h3><div class="two"><div><p>Real output with a million <code>Line</code> records alive. Divide bytes by instances to get the size of each: 24.</p><p><code>[L…;</code> is an array of objects, <code>[B</code> a byte array (mostly text inside Strings) and <code>[I</code> an int array.</p></div><pre id="hist"></pre></div>
+<h3 style="margin-top:28px">To see one class byte by byte</h3><p>Use <a href="https://github.com/openjdk/jol">JOL</a>, OpenJDK’s layout tool. Records need the extra flag shown here.</p>
+<pre class="cmd">java -Djol.magicFieldOffset=true -cp jol-cli-full.jar:target/classes \
+     org.openjdk.jol.Main internals com.acme.Line</pre></section>
+
+<section><h2>When this matters in production</h2><div class="three">
+<div><h3>Caches and large collections</h3><p>Estimate from object sizes, not field sizes. At millions of entries, primitive arrays or a primitive-keyed map can cut memory several times over. For a few thousand objects, don’t bother.</p></div>
+<div><h3>The 32 GB step</h3><p>Just under 32 GB, a reference takes 4 bytes. At 32 GB it takes 8, so a slightly bigger heap can hold less. Stay just under, or go well past.</p></div>
+<div><h3>Compact headers</h3><p>JDK 25 can shrink the header to 8 bytes with <code>-XX:+UseCompactObjectHeaders</code>. It’s off by default. It helps most when you have many small objects, so measure with your own.</p></div></div></section>
+
+<section><h2>Next: what happens to all these objects?</h2><p>A busy service creates millions of small objects a second and forgets most of them at once. The garbage collection chapter follows them from creation to removal.</p>
+<p><a href="../01-bytecode/index.html" id="back">Back to chapter 1: Bytecode</a></p>
+<p class="small mut" style="margin-top:22px">Every layout you can build here was measured, not calculated: 462 combinations of fields in four JVM setups, on OpenJDK <span id="jdk"></span>, 64-bit x86. Mark word values were read from memory and checked against the object’s real age, hash code and lock state. Left out: inherited fields, <code>@Contended</code>, and off-heap memory.</p></section>
+</main>
+<script src="capture.js"></script>
+<script>
+{
+const C = window.CAPTURE, $ = i => document.getElementById(i), esc = s => String(s).replace(/[&<>]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;' }[c]));
+const T = { b: ['boolean', 1], c: ['char', 2], i: ['int', 4], l: ['long', 8], r: ['String', 4] }, ORDER = 'bcilr', MAX = 6;
+const PRE = [['A Line', 'Line', [['i', 'qty'], ['i', 'price']]], ['No fields', 'Empty', []], ['A mixed bag', 'Order', [['b', 'paid'], ['l', 'id'], ['c', 'size'], ['i', 'total'], ['r', 'note']]], ['A HashMap entry', 'Node', [['i', 'hash'], ['r', 'key'], ['r', 'value'], ['r', 'next']]]];
+let pre = 0, fields = PRE[0][2].slice(), compact = false, big = false;
+
+const plural = n => n + (n === 1 ? ' byte' : ' bytes'), width = t => t === 'r' && big ? 8 : T[t][1];
+const typeName = t => t === 'r' && pre === 3 ? 'Object' : T[t][0];
+// Looks up the measured layout for these fields.
+function layout(fs) {
+  const key = [...ORDER].map(t => fs.filter(f => f[0] === t).length).join('');
+  const [size, offs] = C.modes[(compact ? 'compact' : 'default') + (big ? 'Big' : '')].layouts[key].split(' ');
+  const o = offs ? offs.split(',').map(Number) : [], at = new Map();
+  let i = 0;
+  for (const t of ORDER) for (const f of fs) if (f[0] === t) at.set(f, o[i++]);
+  return { size: +size, at, data: fs.reduce((s, f) => s + width(f[0]), 0), head: compact ? 8 : 12 };
+}
+const pad = L => L.size - L.head - L.data;
+
+function draw(tell) {
+  const L = layout(fields);
+  $('presets').innerHTML = '<span class="lab">Start from</span>' + PRE.map((p, i) => `<button data-p="${i}" aria-pressed="${i === pre}">${p[0]}</button>`).join('');
+  $('cls').innerHTML = `<div>class ${PRE[pre][1]} {</div>` + fields.map((f, i) => `<div><span>${typeName(f[0])} ${esc(f[1])};</span><button data-rm="${i}" aria-label="Remove ${esc(f[1])}">Remove</button></div>`).join('') + '<div>}</div>';
+  $('add').innerHTML = [...ORDER].map(t => {
+    const full = fields.length >= MAX, more = full ? 0 : layout([...fields, [t, '?']]).size - L.size;
+    return `<button data-add="${t}"${full ? ' disabled' : ''} class="${!full && !more ? 'free' : ''}">${t === 'r' ? 'reference' : T[t][0]}<small>${full ? 'six is the limit' : more ? '+' + more + ' bytes' : 'free'}</small></button>`;
+  }).join('');
+  $('size').textContent = L.size + ' bytes';
+  $('split').textContent = `${L.head} header, ${L.data} data, ${pad(L)} padding`;
+  $('tell').textContent = tell;
+  for (const [id, on] of [['compact', compact], ['big', big]]) $(id).setAttribute('aria-pressed', on);
+
+  const parts = compact ? [[0, 8, 'h', 'mark word and class']] : [[0, 8, 'h', 'mark word'], [8, 4, 'h', 'class']];
+  for (const [f, a] of L.at) parts.push([a, width(f[0]), 'd', f[1]]);
+  parts.sort((a, b) => a[0] - b[0]);
+  const all = []; let end = 0;
+  const gap = to => { while (end < to) { const n = Math.min(to, (end >> 3) * 8 + 8) - end; all.push([end, n, 'g', n > 3 ? 'padding' : '']); end += n; } };
+  for (const p of parts) { gap(p[0]); all.push(p); end = p[0] + p[1]; }
+  gap(L.size);
+  let html = '';
+  for (let r = 0; r < L.size / 8; r++) html += `<span class="off" style="grid-area:${r + 1}/1">${r * 8}</span>`;
+  $('mem').innerHTML = html + all.map(([a, n, c, t]) => `<div class="${c}${n === 1 ? ' one' : ''}" title="${esc(t || 'padding')}, ${plural(n)} at ${a}" style="grid-area:${(a >> 3) + 1}/${a % 8 + 2}/auto/span ${n}">${esc(n === 1 ? t[0] || '' : t)}</div>`).join('');
+  $('mem').setAttribute('aria-label', all.map(([a, n, , t]) => `${t || 'padding'}: ${plural(n)} at offset ${a}`).join('. '));
+}
+function describe() {
+  const L = layout(fields), p = pad(L);
+  const text = [
+    `The header takes ${L.head} bytes and your two ints take 8. ${p ? `That makes ${L.head + L.data}, which is rounded up to ${L.size}.` : 'That is already a multiple of 8, so nothing is wasted.'}`,
+    `Even with no fields, the object needs its header${p ? ', rounded up to ' + L.size + ' bytes' : ''}. This is what new Object() costs.`,
+    'The boxes are in a different order from the class. HotSpot moved the fields around to waste less space.',
+    `HashMap makes one of these for every entry, on top of the key and value objects it points to.`][pre];
+  return text;
+}
+function added(t, was) {
+  const L = layout(fields), n = L.size - was, name = t === 'r' ? 'reference' : T[t][0];
+  return (n ? `There was no room for the ${name}, so the object grew from ${was} to ${L.size} bytes.` : `The ${name} fitted into padding, so the object is still ${L.size} bytes.`) + (pad(L) ? ` ${plural(pad(L))} of padding ${pad(L) === 1 ? 'is' : 'are'} left.` : ' There is no padding left.');
+}
+$('presets').onclick = e => { const b = e.target.closest('[data-p]'); if (!b) return; pre = +b.dataset.p; fields = PRE[pre][2].slice(); draw(describe()); $('presets').querySelector(`[data-p="${pre}"]`).focus(); };
+$('add').onclick = e => {
+  const b = e.target.closest('[data-add]'); if (!b || b.disabled) return;
+  const was = layout(fields).size, t = b.dataset.add, name = [...'abcdefghij'].find(c => !fields.some(f => f[1] === c));
+  fields = [...fields, [t, name]]; draw(added(t, was)); $('add').querySelector(`[data-add="${t}"]`).focus();
+};
+$('cls').onclick = e => {
+  const b = e.target.closest('[data-rm]'); if (!b) return;
+  const was = layout(fields).size, i = +b.dataset.rm, f = fields[i]; fields = fields.filter(x => x !== f);
+  const now = layout(fields).size;
+  draw(now < was ? `Without ${f[1]}, the object shrinks from ${was} to ${now} bytes.` : `Removing ${f[1]} saves nothing. Its ${plural(width(f[0]))} became padding, and the object is still ${now} bytes.`);
+  const next = $('cls').querySelectorAll('button'); (next[Math.min(i, next.length - 1)] || $('add').firstChild).focus();
+};
+$('compact').onclick = () => {
+  const was = layout(fields).size; compact = !compact; const now = layout(fields).size;
+  draw((compact ? 'The class pointer now shares the mark word’s 8 bytes, so the header is 4 bytes smaller. ' : 'The class pointer is back in its own 4 bytes. ') +
+    (now === was ? `Rounding hides the difference: this object is still ${now} bytes.` : `The object goes from ${was} to ${now} bytes.`));
+};
+$('big').onclick = () => {
+  const was = layout(fields).size, refs = fields.some(f => f[0] === 'r'); big = !big; const now = layout(fields).size;
+  draw(`${big ? 'With this much heap, each reference takes 8 bytes instead of 4.' : 'Under 32 GB, each reference takes 4 bytes again.'} ${!refs ? 'This object has no references, so it stays the same.' : now === was ? `Rounding hides the difference: still ${now} bytes.` : `The object goes from ${was} to ${now} bytes.`}`);
+};
+draw(describe());
+
+// mark word
+const H = C.modes.default.header, S = [
+  ['Just created', 'Almost empty. The last two bits are 01, which means unlocked.'],
+  ['After one collection', 'The object survived a garbage collection, so its age went from 0 to 1. Age has only 4 bits. That is why a survivor moves to the old generation after 15 collections at most.'],
+  ['After an identity hash', 'System.identityHashCode, or a hashCode you didn’t override, picks a number once and stores it here. It has to be stored, because the collector moves objects and their address changes.'],
+  ['Inside synchronized', 'Locking changed the last two bits to 00. The hash and age are still there. If threads compete for the lock, the JVM brings in a separate monitor object.']];
+let st = 0;
+function mark() {
+  const h = H[st], p = H[st - 1] || h;
+  $('states').innerHTML = S.map((s, i) => `<button data-s="${i}" aria-pressed="${i === st}">${s[0]}</button>`).join('');
+  $('stell').textContent = S[st][1];
+  const F = [[22, 'Unused', 'holds the class with compact headers', '0', 0], [31, 'Identity hash', '', h.hash ? '0x' + h.hash.toString(16) : 'not set', h.hash !== p.hash], [4, 'Unused', '', '0', 0], [4, 'Age', 'collections survived', h.age, h.age !== p.age], [1, 'Reserved for the collector', '', '0', 0], [2, 'Lock', '', h.lock ? '01, unlocked' : '00, locked', h.lock !== p.lock]];
+  $('bits').innerHTML = F.map(f => `<i class="${f[4] ? 'ch' : ''}" style="flex:${f[0]} 1 0"></i>`).join('');
+  $('bf').innerHTML = F.map(f => `<div>${f[1]}<small>${f[0]} bit${f[0] > 1 ? 's' : ''}${f[2] ? ', ' + f[2] : ''}</small></div><b class="${f[4] ? 'ch' : ''}">${f[3]}</b>`).join('');
+}
+$('states').onclick = e => { const b = e.target.closest('[data-s]'); if (b) { st = +b.dataset.s; mark(); $('states').children[st].focus(); } };
+mark();
+
+const Z = C.modes.default.sizes, P = C.modes.default.pairs, Q = C.modes.compact.pairs, mb = n => Math.round(n / 1e6);
+const bar = (name, sub, data, total, max, unit, extra) => `<div class="row"><div>${name}<small>${sub}</small></div><div class="bar">${data ? `<i style="width:${data / max * 72}%;background:var(--blue)"></i>` : ''}<i style="width:${(total - data) / max * 72}%;background:var(--dot);border-radius:0 3px 3px 0"></i><span>${total} ${unit}${extra || ''}</span></div></div>`;
+$('small').innerHTML = [['new int[0]', 'header and a length, no data', 0, Z.int0], ['Integer', 'a 4-byte int', 4, Z.integer], ['Long', 'an 8-byte long', 8, Z.long], ['"hello"', 'a String object plus its byte array', 5, Z.string + Z.bytes5]].map(([n, s, d, t]) => bar(`<code>${n}</code>`, s, d, t, 48, 'bytes')).join('');
+$('pairs').innerHTML = [['Two <code>int[]</code>', 'one array for each half of the pair', P.arrays, Q.arrays], ['<code>Line[]</code>', 'an array of records', P.lines, Q.lines], ['<code>HashMap&lt;Integer, Integer&gt;</code>', 'one half as key, the other as value', P.map, Q.map]].map(([n, s, a, c]) => bar(n, s, 8, mb(a), 72, 'MB') + (mb(a) !== mb(c) ? `<div class="row" style="margin-top:-8px"><div></div><small>${mb(c)} MB with compact headers</small></div>` : '')).join('');
+$('hist').textContent = C.modes.default.histogram.join('\n').replace(/^\n/, '');
+$('jdk').textContent = C.jdk;
+$('copy').onclick = () => navigator.clipboard.writeText($('cmd').textContent).then(() => $('copy').textContent = 'Copied', () => getSelection().selectAllChildren($('cmd')));
+
+const hot = window.claude && window.claude.hot; // keeps the reader's object when a hosted page updates
+const back = d => { if (d && d.fields) { ({ pre, compact, big, st } = d); fields = d.fields; draw('Your object, as you left it.'); mark(); } };
+if (hot && hot.snapshot) hot.snapshot(() => ({ pre, fields, compact, big, st }));
+if (hot && hot.ready) hot.ready(back); else back(hot && hot.data);
+}
+</script></body></html>

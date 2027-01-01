@@ -26,6 +26,7 @@
 <div><h3>Shorter isn’t faster</h3><p>Hot code is compiled to machine instructions, with much of the stack traffic gone. Use bytecode to see what <code>javac</code> produced, and a profiler to see what is slow.</p></div></div></section>
 
 <section><h2>Next: why does that object take 24 bytes?</h2><p>The <code>Line</code> in the second example holds two ints, which is 8 bytes of data. On a default JDK 25 it takes up 24 bytes of heap. The memory layout chapter shows where the rest goes.</p>
+<p><a href="../03-memory-layout/index.html">Chapter 3: Memory layout</a></p>
 <p class="small mut" style="margin-top:22px">Captured with OpenJDK <span id="jdk"></span>. The step-through is a replay, because a debugger can’t read the operand stack. Its instructions, int variables and results were checked against a real JVM, one step at a time. Left out of this chapter: the full instruction set, the class file format and how the verifier works. All three are in the <a href="https://docs.oracle.com/javase/specs/jvms/se25/html/index.html">JVM specification</a>.</p></section>
 </main>
 <script src="capture.js"></script><script src="../shared/stepper.js"></script><script src="notes.js"></script>

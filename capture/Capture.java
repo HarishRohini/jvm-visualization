@@ -98,7 +98,7 @@ public class Capture {
         json.put("javap", javapTotal());
         json.put("flags", flags());
         json.put("lambdaClasses", lambdaClasses());
-        String s = toJson(json);
+        String s = Json.write(json);
         Files.writeString(Path.of("data/01-bytecode.json"), s + "\n");
         // The same data as a script, so the page also works when opened straight from disk.
         Files.writeString(Path.of("site/01-bytecode/capture.js"), "window.CAPTURE = " + s + ";\n");
@@ -494,26 +494,5 @@ public class Capture {
         }
         if (part != 3) throw new IllegalStateException("Markers missing");
         return List.of(n[1], n[2]);
-    }
-
-    // ---- JSON
-
-    static String toJson(Object o) {
-        return switch (o) {
-            case null -> "null";
-            case Map<?, ?> m -> {
-                StringJoiner j = new StringJoiner(",", "{", "}");
-                m.forEach((k, v) -> j.add(toJson(k) + ":" + toJson(v)));
-                yield j.toString();
-            }
-            case List<?> l -> {
-                StringJoiner j = new StringJoiner(",", "[", "]");
-                l.forEach(v -> j.add(toJson(v)));
-                yield j.toString();
-            }
-            case Number n -> n.toString();
-            case Boolean b -> b.toString();
-            default -> "\"" + o.toString().replace("\\", "\\\\").replace("\"", "\\\"").replace("\n", "\\n").replace("<", "\\u003c") + "\"";
-        };
     }
 }
